@@ -36,3 +36,8 @@ lib/EpdFont/scripts/output/
 sdkconfig.sticky
 sdkconfig.x4pro
 flake.*
+
+src/mimir/MimirConfig.h
+mimir-well/.env
+mimir-well/snapshot/
+mimir-well/*token*.json
