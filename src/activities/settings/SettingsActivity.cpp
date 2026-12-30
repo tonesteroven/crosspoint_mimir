@@ -29,6 +29,7 @@
 #include "util/HomeApps.h"
 #endif
 #include "MappedInputManager.h"
+#include "mimir/TaskManagerActivity.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
 #include "SdCardFontSystem.h"
@@ -240,6 +241,7 @@ void SettingsActivity::rebuildSettings() {
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
   }
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
+  addAction(SettingsSection::General, StrId::STR_MIMIR_TASKS, SettingAction::MimirTasks);
   rebuildRowItems();
 }
 
@@ -651,6 +653,13 @@ void SettingsActivity::toggleSelectedSetting() {
           startActivityForResult(std::move(activity), nullptr);
         } else {
           LOG_ERR("SETTINGS", "OOM: AboutActivity");
+        }
+        break;
+      case SettingAction::MimirTasks:
+        if (auto activity = makeUniqueNoThrow<mimir::TaskManagerActivity>(renderer, mappedInput)) {
+          startActivityForResult(std::move(activity), nullptr);
+        } else {
+          LOG_ERR("SETTINGS", "OOM: TaskManagerActivity");
         }
         break;
       case SettingAction::None:

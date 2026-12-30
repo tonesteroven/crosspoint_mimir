@@ -1,0 +1,6 @@
+{
+  "title": "Readest",
+  "description": "Local EPUB reading app. Drop its browser bundle into this folder to enable it; the plugin ships informational only until then.",
+  "version": "0.1.0",
+  "mount": "files"
+}
