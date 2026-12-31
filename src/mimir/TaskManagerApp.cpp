@@ -1,5 +1,7 @@
 #include "TaskManagerApp.h"
 
+#include "MimirStats.h"
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HalStorage.h>
@@ -19,8 +21,6 @@ bool TaskManagerApp::loadFromSd(const char* path) {
   count_ = 0;
 
   JsonDocument doc;
-  // Silently returns false when the file doesn't exist yet (first boot
-  // before mimir-well has synced); logs on an actual read/parse failure.
   if (!PersistableStoreBase::readDocFromFile(path, doc)) {
     return false;
   }
@@ -37,8 +37,6 @@ bool TaskManagerApp::loadFromSd(const char* path) {
       break;
     }
     TaskItem& t = tasks_[count_];
-    // Read as const char* (see PersistableStore.h): the std::string
-    // converter would drag ArduinoJson's serializer into this TU's flash.
     strlcpy(t.id, obj["id"] | "", sizeof(t.id));
     strlcpy(t.title, obj["title"] | "Untitled", sizeof(t.title));
     strlcpy(t.window, obj["window"] | "", sizeof(t.window));
@@ -50,11 +48,41 @@ bool TaskManagerApp::loadFromSd(const char* path) {
   return true;
 }
 
+bool TaskManagerApp::loadWellPrompt(uint16_t dayOfYear, WellPromptItem& out, const char* path) {
+  out = WellPromptItem{};
+  if (dayOfYear == 0) dayOfYear = 1;
+  if (dayOfYear > 365) dayOfYear = 365;
+
+  JsonDocument doc;
+  if (!PersistableStoreBase::readDocFromFile(path, doc)) {
+    return false;
+  }
+
+  JsonArrayConst arr = doc["prompts"].as<JsonArrayConst>();
+  if (arr.isNull()) return false;
+
+  for (JsonObjectConst obj : arr) {
+    const uint16_t d = obj["day"] | static_cast<uint16_t>(0);
+    if (d == dayOfYear) {
+      out.day = d;
+      strlcpy(out.date, obj["date"] | "", sizeof(out.date));
+      strlcpy(out.theme, obj["theme"] | "Reflection", sizeof(out.theme));
+      strlcpy(out.prompt, obj["prompt"] | "", sizeof(out.prompt));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool TaskManagerApp::completeTask(size_t index, const char* outboxPath) {
   if (index >= count_) return false;
   TaskItem& item = tasks_[index];
   item.completed = true;
-  return appendOutbox(outboxPath, "complete", item);
+  const bool ok = appendOutbox(outboxPath, "complete", item);
+  if (ok) {
+    recordTaskCompletionStats(index);
+  }
+  return ok;
 }
 
 bool TaskManagerApp::snoozeTask(size_t index, uint8_t hours, const char* outboxPath) {
@@ -64,17 +92,46 @@ bool TaskManagerApp::snoozeTask(size_t index, uint8_t hours, const char* outboxP
   return appendOutbox(outboxPath, "snooze", item, hours);
 }
 
+bool TaskManagerApp::recordTaskCompletionStats(size_t index, const char* statsPath) {
+  if (index >= count_) return false;
+  MimirStats stats;
+  if (!MimirStatsStore::load(stats, statsPath)) {
+    strlcpy(stats.date, "2027-01-01", sizeof(stats.date));
+  }
+  stats.tasksDoneToday++;
+  stats.tasksCompletedTotal++;
+  stats.tokensEarned++;
+  return MimirStatsStore::save(stats, statsPath);
+}
+
+bool TaskManagerApp::completeWellPrompt(const char* dateYmd, const char* statsPath) {
+  MimirStats stats;
+  if (!MimirStatsStore::load(stats, statsPath)) {
+    strlcpy(stats.date, dateYmd ? dateYmd : "2027-01-01", sizeof(stats.date));
+  }
+  if (dateYmd && dateYmd[0] != '\0' && strcmp(stats.date, dateYmd) != 0) {
+    strlcpy(stats.date, dateYmd, sizeof(stats.date));
+    stats.libraryMinutesToday = 0;
+    stats.wellPromptDoneToday = false;
+    stats.tasksDoneToday = 0;
+  }
+  if (!stats.wellPromptDoneToday) {
+    stats.wellPromptDoneToday = true;
+    stats.wellPromptsTotal++;
+    stats.tokensEarned++;
+  }
+  return MimirStatsStore::save(stats, statsPath);
+}
+
 bool TaskManagerApp::appendOutbox(const char* outboxPath, const char* action, const TaskItem& item,
                                   const uint8_t hours) {
+  Storage.mkdir("/mimir");
   HalFile file = Storage.open(outboxPath, O_WRONLY | O_CREAT | O_APPEND);
   if (!file || !file.isOpen()) {
     LOG_ERR(TAG, "outbox open failed: %s", outboxPath);
     return false;
   }
 
-  // See MAX_OUTBOX_BYTES: a full outbox refuses the append (and the caller
-  // surfaces that to the person) instead of dropping older, still-unsynced
-  // actions the way PluginEvents' outbox does.
   if (file.fileSize() >= MAX_OUTBOX_BYTES) {
     LOG_ERR(TAG, "outbox at %u-byte cap; dropping \"%s\" for task %s", static_cast<unsigned>(MAX_OUTBOX_BYTES),
              action, item.id);
@@ -97,9 +154,6 @@ bool TaskManagerApp::appendOutbox(const char* outboxPath, const char* action, co
   const bool appended =
       file.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(len)) == static_cast<size_t>(len);
   if (!appended) {
-    // A torn line would glue onto whatever is appended next and corrupt
-    // both as ndjson; cut back to the last complete line instead (mirrors
-    // PluginEvents::emit()'s short-write rollback).
     LOG_ERR(TAG, "short outbox append for task %s; rolled back", item.id);
     file.truncate(before);
     file.close();
